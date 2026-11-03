@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Query
 from schemas import ProductCreate, ProductUpdate, StockMovementCreate
 from sqlalchemy import text
 from database import engine
+from typing import Literal
 
 router = APIRouter(         # Creates a router for product endpoints
     prefix="/products",
@@ -223,11 +224,20 @@ def create_stock_movement(product_id: int, movement: StockMovementCreate):
         return dict(inserted_movement)
 
 @router.get("/{product_id}/movements")
-def get_stock_movements(product_id: int):
+def get_stock_movements(
+    product_id: int, 
+    movement_type: Literal["IN", "OUT"] | None = None
+    ):
     with engine.connect() as connection:
         result = connection.execute(
-            text("SELECT * FROM products WHERE id = :product_id AND is_active = TRUE"),
-            {"product_id": product_id}
+            text("""
+                SELECT *
+                FROM products
+                WHERE id = :product_id
+                AND is_active = TRUE
+            """),  {
+                "product_id": product_id
+            }
         )
 
         existing_product = result.mappings().first()
@@ -238,14 +248,27 @@ def get_stock_movements(product_id: int):
                 detail="Product not found"
             )
 
-        get_movement = connection.execute(
-            text("""
-                SELECT *
+        movements_sql = """
+                SELECT * 
                 FROM stock_movements
-                WHERE id = :product_id
-                ORDER BY created_at DESC, id DESC
-                """), 
-                {"product_id": product_id}
+                WHERE product_id = :product_id
+            """
+        params = {
+                "product_id": product_id
+            }
+
+        if movement_type is not None:
+            movements_sql += """ 
+                AND movement_type = :movement_type
+            """
+            params["movement_type"] = movement_type
+
+        movements_sql += """ 
+            ORDER BY created_at DESC, id DESC
+        """
+
+        get_movement = connection.execute(
+            text(movements_sql), params
         )
 
         movements = get_movement.mappings().all()   
@@ -260,23 +283,61 @@ def get_stock_movements(product_id: int):
 @router.get("/")
 def get_all_products(
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=10, ge=1, le=100)
+    limit: int = Query(default=10, ge=1, le=100),
+    search: str | None = None,
+    min_price: float | None = Query(default=None, ge=0),
+    max_price: float | None = Query(default=None, ge=0)
 ):
     offset = (page - 1) * limit
-    
-    with engine.connect() as connection:
+
+    products_sql = """
+        SELECT * 
+        FROM products
+        WHERE is_active = TRUE
+    """
+
+    params = {
+        "limit": limit,
+        "offset": offset,
+    }
+
+    if search:
+        search_pattern = f"%{search}%"
+
+        products_sql += """ 
+            AND name ILIKE :search_pattern
+        """
+
+        params["search_pattern"] = search_pattern
+        
+    if min_price is not None:
+        products_sql += """
+            AND price >= :min_price
+        """
+
+        params["min_price"] = min_price
+
+    if max_price is not None:
+        products_sql += """
+            AND price <= :max_price
+        """
+
+        params["max_price"] = max_price
+
+    if min_price is not None and max_price is not None:
+        if min_price > max_price:
+            raise HTTPException(
+                status_code=404,
+                detail="Minimum price cannot exceed maximum price"
+            )
+
+    with engine.connect() as connection: 
+        products_sql += """
+            ORDER BY id ASC LIMIT :limit OFFSET :offset
+        """
+
         get_products = connection.execute(
-            text("""
-                SELECT *
-                FROM products
-                WHERE is_active = TRUE
-                ORDER BY id ASC
-                LIMIT :limit OFFSET :offset
-                """),
-                {
-                    "limit": limit,
-                    "offset": offset
-                }
+            text(products_sql), params
         )
 
         products = get_products.mappings().all()
