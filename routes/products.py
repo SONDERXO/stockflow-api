@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, params
 from schemas import ProductCreate, ProductUpdate, StockMovementCreate
 from sqlalchemy import text
 from database import engine
@@ -223,11 +223,17 @@ def create_stock_movement(product_id: int, movement: StockMovementCreate):
 
         return dict(inserted_movement)
 
+
 @router.get("/{product_id}/movements")
 def get_stock_movements(
     product_id: int, 
-    movement_type: Literal["IN", "OUT"] | None = None
+    movement_type: Literal["IN", "OUT"] | None = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=10, ge=1, le=100)
     ):
+
+    offset = (page - 1) * limit
+
     with engine.connect() as connection:
         result = connection.execute(
             text("""
@@ -264,8 +270,11 @@ def get_stock_movements(
             params["movement_type"] = movement_type
 
         movements_sql += """ 
-            ORDER BY created_at DESC, id DESC
+            ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
         """
+
+        params["limit"] = limit
+        params["offset"] = offset
 
         get_movement = connection.execute(
             text(movements_sql), params
@@ -286,7 +295,10 @@ def get_all_products(
     limit: int = Query(default=10, ge=1, le=100),
     search: str | None = None,
     min_price: float | None = Query(default=None, ge=0),
-    max_price: float | None = Query(default=None, ge=0)
+    max_price: float | None = Query(default=None, ge=0),
+    low_stock: int | None = Query(default=None, ge=0),
+    sort_by: Literal["id", "name", "price", "stock"] = "id",
+    sort_order: Literal["asc", "desc"] = "asc"
 ):
     offset = (page - 1) * limit
 
@@ -327,13 +339,31 @@ def get_all_products(
     if min_price is not None and max_price is not None:
         if min_price > max_price:
             raise HTTPException(
-                status_code=404,
+                status_code=400,
                 detail="Minimum price cannot exceed maximum price"
             )
 
-    with engine.connect() as connection: 
+    if low_stock is not None:
         products_sql += """
-            ORDER BY id ASC LIMIT :limit OFFSET :offset
+            AND stock <= :low_stock
+        """
+
+        params["low_stock"] = low_stock
+
+    allowed_columns = {
+        "id": "id",
+        "name": "name",
+        "price": "price",
+        "stock": "stock"
+    }
+
+    column = allowed_columns[sort_by]
+    direction = sort_order.upper()
+
+    with engine.connect() as connection: 
+        products_sql += f"""
+            ORDER BY {column} {direction}, id ASC
+            LIMIT :limit OFFSET :offset
         """
 
         get_products = connection.execute(
