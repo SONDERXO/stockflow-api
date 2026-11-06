@@ -1,5 +1,5 @@
 from typing import Annotated, Literal
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, EmailStr
 
 NonEmptyText = Annotated[
     str,
@@ -19,3 +19,15 @@ class ProductUpdate(BaseModel):
 class StockMovementCreate(BaseModel):
     movement_type: Literal["IN", "OUT"]
     quantity: int = Field(gt=0)
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserResponse(BaseModel):
+    id: int
+    email: EmailStr
