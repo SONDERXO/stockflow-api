@@ -60,7 +60,7 @@ Back up an existing StockFlow database before running `python -m migrate`. The m
 
 ## Production deployment
 
-Use `compose.production.yaml` on a Docker host with a DNS hostname pointing to it, ports 80 and 443 available, and a reachable PostgreSQL database. Caddy terminates TLS. Only Caddy publishes ports to the host, and Uvicorn trusts forwarding headers only from Caddy's configured address. If the proxy subnet conflicts with the host network, set `STOCKFLOW_SUBNET` and `STOCKFLOW_PROXY_IP` together.
+Use `compose.production.yaml` on a Docker host with a DNS hostname pointing to it, ports 80 and 443 available, and a reachable PostgreSQL database. Caddy terminates TLS. Only Caddy publishes ports to the host, and Uvicorn trusts forwarding headers only from Caddy's configured address. If the proxy subnet conflicts with the host network, set `STOCKFLOW_SUBNET`, `STOCKFLOW_CONTAINER_IP_RANGE`, and `STOCKFLOW_PROXY_IP` together. Use a proxy address inside the subnet and outside the automatic container address range.
 
 1. Copy `.env.production.example` to `.env.production`. Fill in the hostname, a fresh JWT secret, and separate PostgreSQL URLs for the migration owner and runtime accounts. Keep this file private. For remote PostgreSQL, configure TLS with `sslmode=verify-full` and the server's trusted CA.
 2. Create a runtime login named `stockflow_api` without database ownership, superuser, role creation, or database creation privileges. Use a separate owner for migrations, with ownership of the application's schema and existing objects.
