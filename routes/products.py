@@ -1,380 +1,230 @@
-from fastapi import APIRouter, HTTPException, Query, params
-from schemas import ProductCreate, ProductUpdate, StockMovementCreate
-from sqlalchemy import text
-from database import engine
+from decimal import Decimal
 from typing import Literal
 
-router = APIRouter(         # Creates a router for product endpoints
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import text
+from sqlalchemy.engine import Connection, RowMapping
+
+from database import engine
+from schemas import MAX_STOCK, MovementType, ProductCreate, ProductUpdate, StockMovementCreate
+from security import get_current_user, require_admin
+
+router = APIRouter(
     prefix="/products",
-    tags=["Products"]
-) 
+    tags=["Products"],
+    dependencies=[Depends(get_current_user)],
+)
+
+
+def product_data(row: RowMapping) -> dict:
+    product = dict(row)
+    product["price"] = format(row["price"], "f")
+    return product
+
+
+def product_not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="Product not found")
+
+
+def record_movement(
+    connection: Connection, product_id: int, movement_type: MovementType, quantity: int
+) -> dict:
+    movement = connection.execute(
+        text("""
+            INSERT INTO stock_movements (product_id, movement_type, quantity)
+            VALUES (:product_id, :movement_type, :quantity)
+            RETURNING *
+        """),
+        {"product_id": product_id, "movement_type": movement_type, "quantity": quantity},
+    ).mappings().one()
+    return dict(movement)
+
 
 @router.get("/search")
-def search_products(search: str):
-    search_pattern = f"%{search}%"
-    
+def search_products(
+    search: str = Query(max_length=200),
+    page: int = Query(default=1, ge=1, le=2_147_483_647),
+    limit: int = Query(default=10, ge=1, le=100),
+):
     with engine.connect() as connection:
-        result = connection.execute(
+        products = connection.execute(
             text("""
                 SELECT * FROM products
-                WHERE is_active = TRUE
-                AND name ILIKE :search
-                ORDER BY id ASC
+                WHERE is_active = TRUE AND name ILIKE :search
+                ORDER BY id
+                LIMIT :limit OFFSET :offset
             """),
-            {"search": search_pattern}
-        )
-
-        searches = result.mappings().all()
-
-        search_list = []
-        for product in searches:
-            search_list.append(dict(product))
-
-        return search_list
+            {"search": f"%{search}%", "limit": limit, "offset": (page - 1) * limit},
+        ).mappings().all()
+    return [product_data(product) for product in products]
 
 
-@router.get("/{product_id}")            
+@router.get("/{product_id}")
 def get_product(product_id: int):
     with engine.connect() as connection:
-        result = connection.execute(
-            text("SELECT * FROM products WHERE id = :product_id AND is_active = TRUE"),
-            {"product_id": product_id}
-        )
+        product = connection.execute(
+            text("SELECT * FROM products WHERE id = :id AND is_active = TRUE"),
+            {"id": product_id},
+        ).mappings().one_or_none()
+    if product is None:
+        raise product_not_found()
+    return product_data(product)
 
-        product = result.mappings().first()
 
-        if product:
-            return dict(product)
-        
-    raise HTTPException(
-        status_code=404,
-        detail="Product not found"
-    )
-
-@router.post("/", status_code=201)
+@router.post("/", status_code=201, dependencies=[Depends(require_admin)])
 def create_products(product: ProductCreate):
-    query = text("""
-        INSERT INTO products (name, price, stock)
-        VALUES (:name, :price, :stock)
-        RETURNING *
-    """) 
-
     with engine.begin() as connection:
-        result = connection.execute(
-            query,
-            {
-                "name": product.name,
-                "price": product.price,
-                "stock": product.stock
-            }
-        )
-
-        new_product = result.mappings().first()
-
-    return dict(new_product)
-
-
-@router.patch("/{product_id}")
-def update_product(product_id: int, updates: ProductUpdate):
-    with engine.begin() as connection:
-        result = connection.execute(
-            text("SELECT * FROM products WHERE id = :product_id AND is_active = TRUE"),
-            {"product_id": product_id}
-        )
-
-        existing_product = result.mappings().first()
-
-        if existing_product is None:
-             raise HTTPException(
-                        status_code=404,
-                        detail="Product not found"
-                    )
-        
-        product_data = dict(existing_product)        
-        
-        update_data = updates.model_dump(
-            exclude_unset=True,
-            exclude_none=True
-        )
-
-        product_data.update(update_data)
-
-        query = text("""
-            UPDATE products
-            SET name = :name,
-                price = :price,
-                stock = :stock
-            WHERE id = :product_id
-            AND is_active = TRUE
-            RETURNING *
-        """)
-
-        result = connection.execute(
-            query,
-            {
-                "name": product_data["name"],
-                "price": product_data["price"],
-                "stock": product_data["stock"],
-                "product_id": product_data["id"]
-            }
-        )
-
-        updated_product = result.mappings().first()
-
-        return updated_product
-
-
-@router.delete("/{product_id}")
-def delete_product(product_id: int):
-    query = text("""
-    
-        UPDATE products
-        SET is_active = FALSE
-        WHERE id = :product_id
-        AND is_active = TRUE
-        RETURNING *
-    """)
-
-    with engine.begin() as connection:
-        result = connection.execute(
-            query, {"product_id": product_id}
-        )
-
-        deleted_product = result.mappings().first()
-
-    if deleted_product is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Product not found"
-        )
-
-    return dict(deleted_product)
-
-
-
-@router.post("/{product_id}/movements", status_code=201)
-def create_stock_movement(product_id: int, movement: StockMovementCreate):
-    with engine.begin() as connection:
-        if movement.movement_type == "IN":
-            stock_sql = """
-                UPDATE products
-                SET stock = stock + :quantity
-                WHERE id = :product_id
-                AND is_active = TRUE
-                RETURNING *
-            """
-        else:
-            stock_sql = """
-                UPDATE products
-                SET stock = stock - :quantity
-                WHERE id = :product_id
-                AND stock >= :quantity
-                AND is_active = TRUE
-                RETURNING *
-            """
-
-        result = connection.execute(
-            text(stock_sql),
-            {
-                "quantity": movement.quantity,
-                "product_id": product_id
-            }
-        )
-
-        updated_product = result.mappings().first()
-
-        if updated_product is None:
-            existing_product = connection.execute(
-                text("""
-                    SELECT id FROM products
-                    WHERE id = :product_id
-                    AND is_active = TRUE
-                """),
-                {"product_id": product_id}
-            ).first()
-
-            if existing_product is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Product not found"
-                )
-
-            raise HTTPException(
-                status_code=400,
-                detail="Insufficient stock"
-            )
-        
-        movement_result = connection.execute(
+        created = connection.execute(
             text("""
-                INSERT INTO stock_movements
-                    (product_id, movement_type, quantity)
-                VALUES
-                    (:product_id, :movement_type, :quantity)
+                INSERT INTO products (name, price, stock)
+                VALUES (:name, :price, :stock)
                 RETURNING *
             """),
-            {
-                "product_id": product_id,
-                "movement_type": movement.movement_type,
-                "quantity": movement.quantity
-            }
-        )
+            product.model_dump(),
+        ).mappings().one()
+        if product.stock:
+            record_movement(connection, created["id"], "IN", product.stock)
+    return product_data(created)
 
-        inserted_movement = movement_result.mappings().first()
 
-        return dict(inserted_movement)
+@router.patch("/{product_id}", dependencies=[Depends(require_admin)])
+def update_product(product_id: int, updates: ProductUpdate):
+    if updates.name is None and updates.price is None:
+        return get_product(product_id)
+
+    with engine.begin() as connection:
+        updated = connection.execute(
+            text("""
+                UPDATE products
+                SET name = COALESCE(:name, name), price = COALESCE(:price, price)
+                WHERE id = :id AND is_active = TRUE
+                RETURNING *
+            """),
+            {"id": product_id, **updates.model_dump()},
+        ).mappings().one_or_none()
+    if updated is None:
+        raise product_not_found()
+    return product_data(updated)
+
+
+@router.delete("/{product_id}", dependencies=[Depends(require_admin)])
+def delete_product(product_id: int):
+    with engine.begin() as connection:
+        deleted = connection.execute(
+            text("""
+                UPDATE products
+                SET is_active = FALSE
+                WHERE id = :id AND is_active = TRUE
+                RETURNING *
+            """),
+            {"id": product_id},
+        ).mappings().one_or_none()
+    if deleted is None:
+        raise product_not_found()
+    return product_data(deleted)
+
+
+@router.post("/{product_id}/movements", status_code=201, dependencies=[Depends(require_admin)])
+def create_stock_movement(product_id: int, movement: StockMovementCreate):
+    change = movement.quantity if movement.movement_type == "IN" else -movement.quantity
+
+    with engine.begin() as connection:
+        updated_id = connection.execute(
+            text("""
+                UPDATE products
+                SET stock = CAST(stock AS BIGINT) + :change
+                WHERE id = :id AND is_active = TRUE
+                    AND CAST(stock AS BIGINT) + :change BETWEEN 0 AND :max_stock
+                RETURNING id
+            """),
+            {"id": product_id, "change": change, "max_stock": MAX_STOCK},
+        ).scalar_one_or_none()
+
+        if updated_id is None:
+            exists = connection.execute(
+                text("SELECT id FROM products WHERE id = :id AND is_active = TRUE"),
+                {"id": product_id},
+            ).scalar_one_or_none()
+            if exists is None:
+                raise product_not_found()
+            detail = "Stock limit exceeded" if change > 0 else "Insufficient stock"
+            raise HTTPException(status_code=400, detail=detail)
+
+        return record_movement(connection, product_id, movement.movement_type, movement.quantity)
 
 
 @router.get("/{product_id}/movements")
 def get_stock_movements(
-    product_id: int, 
-    movement_type: Literal["IN", "OUT"] | None = None,
-    page: int = Query(default=1, ge=1),
-    limit: int = Query(default=10, ge=1, le=100)
-    ):
-
-    offset = (page - 1) * limit
+    product_id: int,
+    movement_type: MovementType | None = None,
+    page: int = Query(default=1, ge=1, le=2_147_483_647),
+    limit: int = Query(default=10, ge=1, le=100),
+):
+    # A left join distinguishes a missing product from an existing product with no matching rows.
+    movement_filter = "AND movement_type = :movement_type" if movement_type is not None else ""
+    query = text(f"""
+        SELECT history.*
+        FROM products
+        LEFT JOIN LATERAL (
+            SELECT * FROM stock_movements
+            WHERE product_id = products.id
+            {movement_filter}
+            ORDER BY created_at DESC, id DESC
+            LIMIT :limit OFFSET :offset
+        ) AS history ON TRUE
+        WHERE products.id = :product_id AND products.is_active = TRUE
+        ORDER BY history.created_at DESC, history.id DESC
+    """)
+    params = {"product_id": product_id, "limit": limit, "offset": (page - 1) * limit}
+    if movement_type is not None:
+        params["movement_type"] = movement_type
 
     with engine.connect() as connection:
-        result = connection.execute(
-            text("""
-                SELECT *
-                FROM products
-                WHERE id = :product_id
-                AND is_active = TRUE
-            """),  {
-                "product_id": product_id
-            }
-        )
+        rows = connection.execute(query, params).mappings().all()
+    if not rows:
+        raise product_not_found()
+    return [dict(row) for row in rows if row["id"] is not None]
 
-        existing_product = result.mappings().first()
-
-        if existing_product is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Product not found"
-            )
-
-        movements_sql = """
-                SELECT * 
-                FROM stock_movements
-                WHERE product_id = :product_id
-            """
-        params = {
-                "product_id": product_id
-            }
-
-        if movement_type is not None:
-            movements_sql += """ 
-                AND movement_type = :movement_type
-            """
-            params["movement_type"] = movement_type
-
-        movements_sql += """ 
-            ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
-        """
-
-        params["limit"] = limit
-        params["offset"] = offset
-
-        get_movement = connection.execute(
-            text(movements_sql), params
-        )
-
-        movements = get_movement.mappings().all()   
-
-        movement_list = []
-
-        for movement in movements:
-            movement_list.append(dict(movement))
-
-        return movement_list
 
 @router.get("/")
 def get_all_products(
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=2_147_483_647),
     limit: int = Query(default=10, ge=1, le=100),
-    search: str | None = None,
-    min_price: float | None = Query(default=None, ge=0),
-    max_price: float | None = Query(default=None, ge=0),
+    search: str | None = Query(default=None, max_length=200),
+    min_price: Decimal | None = Query(default=None, ge=0),
+    max_price: Decimal | None = Query(default=None, ge=0),
     low_stock: int | None = Query(default=None, ge=0),
     sort_by: Literal["id", "name", "price", "stock"] = "id",
-    sort_order: Literal["asc", "desc"] = "asc"
+    sort_order: Literal["asc", "desc"] = "asc",
 ):
-    offset = (page - 1) * limit
+    if min_price is not None and max_price is not None and min_price > max_price:
+        raise HTTPException(status_code=400, detail="Minimum price cannot exceed maximum price")
 
-    products_sql = """
-        SELECT * 
-        FROM products
-        WHERE is_active = TRUE
-    """
-
-    params = {
-        "limit": limit,
-        "offset": offset,
-    }
-
+    filters = ["is_active = TRUE"]
+    params = {"limit": limit, "offset": (page - 1) * limit}
     if search:
-        search_pattern = f"%{search}%"
-
-        products_sql += """ 
-            AND name ILIKE :search_pattern
-        """
-
-        params["search_pattern"] = search_pattern
-        
+        filters.append("name ILIKE :search")
+        params["search"] = f"%{search}%"
     if min_price is not None:
-        products_sql += """
-            AND price >= :min_price
-        """
-
+        filters.append("price >= :min_price")
         params["min_price"] = min_price
-
     if max_price is not None:
-        products_sql += """
-            AND price <= :max_price
-        """
-
+        filters.append("price <= :max_price")
         params["max_price"] = max_price
-
-    if min_price is not None and max_price is not None:
-        if min_price > max_price:
-            raise HTTPException(
-                status_code=400,
-                detail="Minimum price cannot exceed maximum price"
-            )
-
     if low_stock is not None:
-        products_sql += """
-            AND stock <= :low_stock
-        """
-
+        filters.append("stock <= :low_stock")
         params["low_stock"] = low_stock
 
-    allowed_columns = {
-        "id": "id",
-        "name": "name",
-        "price": "price",
-        "stock": "stock"
-    }
-
-    column = allowed_columns[sort_by]
-    direction = sort_order.upper()
-
-    with engine.connect() as connection: 
-        products_sql += f"""
-            ORDER BY {column} {direction}, id ASC
-            LIMIT :limit OFFSET :offset
-        """
-
-        get_products = connection.execute(
-            text(products_sql), params
-        )
-
-        products = get_products.mappings().all()
-
-        products_list = []
-
-        for product in products:
-            products_list.append(dict(product))
-
-        return products_list
+    where_clause = " AND ".join(filters)
+    ordering = f"{sort_by} {sort_order}"
+    if sort_by != "id":
+        ordering += ", id ASC"
+    query = text(f"""
+        SELECT * FROM products
+        WHERE {where_clause}
+        ORDER BY {ordering}
+        LIMIT :limit OFFSET :offset
+    """)
+    with engine.connect() as connection:
+        products = connection.execute(query, params).mappings().all()
+    return [product_data(product) for product in products]

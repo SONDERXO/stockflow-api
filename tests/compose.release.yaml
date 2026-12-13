@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: stockflow
+      POSTGRES_USER: stockflow_owner
+      POSTGRES_PASSWORD: ci-owner-test-password
+    networks:
+      - stockflow
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U stockflow_owner -d stockflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

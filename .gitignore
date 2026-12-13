@@ -10,3 +10,10 @@ __pycache__/
 
 # Editor files
 .vscode/
+# Local test cache and source archive
+.pytest_cache/
+/stockflow-api.zip
+
+.env.*
+!.env.example
+!.env.production.example

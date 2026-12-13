@@ -1,0 +1,58 @@
+services:
+  api:
+    build: .
+    environment:
+      DATABASE_URL: "${STOCKFLOW_RUNTIME_DATABASE_URL:?Set the runtime database URL}"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:?Set a strong deployment-specific JWT secret}"
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}"
+      ALLOW_PUBLIC_REGISTRATION: "false"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "${STOCKFLOW_PROXY_IP:-172.30.81.2}"
+    restart: unless-stopped
+    networks:
+      - stockflow
+
+  caddy:
+    image: caddy:2
+    environment:
+      STOCKFLOW_DOMAIN: "${STOCKFLOW_DOMAIN:?Set the public DNS hostname}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      stockflow:
+        ipv4_address: "${STOCKFLOW_PROXY_IP:-172.30.81.2}"
+    restart: unless-stopped
+
+  operator:
+    profiles: [operations]
+    build: .
+    environment:
+      DATABASE_URL: "${STOCKFLOW_OWNER_DATABASE_URL:-}"
+    entrypoint: ["python"]
+    networks:
+      - stockflow
+
+networks:
+  stockflow:
+    ipam:
+      config:
+        - subnet: "${STOCKFLOW_SUBNET:-172.30.81.0/24}"
+
+volumes:
+  caddy_data:
+  caddy_config:
