@@ -53,15 +53,15 @@ jobs:
           STOCKFLOW_RUNTIME_DATABASE_URL: postgresql+psycopg://stockflow_api:placeholder@db.example.com/stockflow
           JWT_SECRET_KEY: compose-validation-only-placeholder-key
         run: |
-          docker compose -f compose.production.yaml --profile operations config --quiet
-          docker run --rm -e STOCKFLOW_DOMAIN -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker compose -f deploy/compose.production.yaml --profile operations config --quiet
+          docker run --rm -e STOCKFLOW_DOMAIN -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 
   deployment-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      COMPOSE_FILE: compose.production.yaml:tests/compose.release.yaml
+      COMPOSE_FILE: deploy/compose.production.yaml:tests/compose.release.yaml
       COMPOSE_PROJECT_NAME: stockflow-release-ci
       STOCKFLOW_DOMAIN: localhost
       STOCKFLOW_OWNER_DATABASE_URL: postgresql+psycopg://stockflow_owner:ci-owner-test-password@db:5432/stockflow

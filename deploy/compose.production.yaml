@@ -1,6 +1,6 @@
 services:
   api:
-    build: .
+    build: ..
     environment:
       DATABASE_URL: "${STOCKFLOW_RUNTIME_DATABASE_URL:?Set the runtime database URL}"
       JWT_SECRET_KEY: "${JWT_SECRET_KEY:?Set a strong deployment-specific JWT secret}"
@@ -40,7 +40,7 @@ services:
 
   operator:
     profiles: [operations]
-    build: .
+    build: ..
     environment:
       DATABASE_URL: "${STOCKFLOW_OWNER_DATABASE_URL:-}"
     entrypoint: ["python"]

@@ -60,21 +60,33 @@ Back up an existing StockFlow database before running `python -m migrate`. The m
 
 ## Production deployment
 
-Use `compose.production.yaml` on a Docker host with a DNS hostname pointing to it, ports 80 and 443 available, and a reachable PostgreSQL database. Caddy terminates TLS. Only Caddy publishes ports to the host, and Uvicorn trusts forwarding headers only from Caddy's configured address. If the proxy subnet conflicts with the host network, set `STOCKFLOW_SUBNET`, `STOCKFLOW_CONTAINER_IP_RANGE`, and `STOCKFLOW_PROXY_IP` together. Use a proxy address inside the subnet and outside the automatic container address range.
+Use `deploy/compose.production.yaml` on a Docker host with a DNS hostname pointing to it, ports 80 and 443 available, and a reachable PostgreSQL database. Caddy terminates TLS. Only Caddy publishes ports to the host, and Uvicorn trusts forwarding headers only from Caddy's configured address. If the proxy subnet conflicts with the host network, set `STOCKFLOW_SUBNET`, `STOCKFLOW_CONTAINER_IP_RANGE`, and `STOCKFLOW_PROXY_IP` together. Use a proxy address inside the subnet and outside the automatic container address range.
 
-1. Copy `.env.production.example` to `.env.production`. Fill in the hostname, a fresh JWT secret, and separate PostgreSQL URLs for the migration owner and runtime accounts. Keep this file private. For remote PostgreSQL, configure TLS with `sslmode=verify-full` and the server's trusted CA.
+1. Copy `deploy/.env.production.example` to `.env.production`. Fill in the hostname, a fresh JWT secret, and separate PostgreSQL URLs for the migration owner and runtime accounts. Keep this file private. For remote PostgreSQL, configure TLS with `sslmode=verify-full` and the server's trusted CA.
 2. Create a runtime login named `stockflow_api` without database ownership, superuser, role creation, or database creation privileges. Use a separate owner for migrations, with ownership of the application's schema and existing objects.
 3. Apply migrations with the owner. Then run `deploy/runtime-grants.sql` as the owner against the StockFlow database. The grant script assumes the default `public` schema and standard PostgreSQL sequence names. Adjust those references if your existing database uses custom names.
 4. Provision the first admin and start the stack.
 
 ```sh
-docker compose --env-file .env.production -f compose.production.yaml run --rm --build operator -m migrate
+docker compose --env-file .env.production -f deploy/compose.production.yaml run --rm --build operator -m migrate
 # Apply deploy/runtime-grants.sql with psql or your database provider's SQL console.
-docker compose --env-file .env.production -f compose.production.yaml run --rm operator -m accounts create admin@example.com --role admin
-docker compose --env-file .env.production -f compose.production.yaml up --build -d
+docker compose --env-file .env.production -f deploy/compose.production.yaml run --rm operator -m accounts create admin@example.com --role admin
+docker compose --env-file .env.production -f deploy/compose.production.yaml up --build -d
 ```
 
-Schedule `docker compose --env-file .env.production -f compose.production.yaml exec -T api python -m accounts prune` daily to remove expired sessions and counters. Confirm HTTPS works at the deployment hostname, public signup returns 403, and stock operations work through the proxy before putting real data into service.
+Schedule `docker compose --env-file .env.production -f deploy/compose.production.yaml exec -T api python -m accounts prune` daily to remove expired sessions and counters. Confirm HTTPS works at the deployment hostname, public signup returns 403, and stock operations work through the proxy before putting real data into service.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `routes/` | Authentication and inventory endpoints |
+| `migrations/` | Versioned PostgreSQL schema changes |
+| `deploy/` | Production Compose, Caddy, and database grants |
+| `scripts/` | Local diagnostics |
+| `tests/` | PostgreSQL tests and the Docker HTTPS smoke test |
+
+Run `python -m scripts.check_db` from the checkout root to check the configured database connection.
 
 ## Tests
 
