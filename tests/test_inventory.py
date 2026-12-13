@@ -5,6 +5,38 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
+from main import app
+
+
+def test_openapi_documents_inventory_responses():
+    spec = app.openapi()
+    movement_path = "/products/{product_id}/movements"
+    operations = [
+        ("/products/", "get", "200", "ProductResponse", True),
+        ("/products/", "post", "201", "ProductResponse", False),
+        ("/products/search", "get", "200", "ProductResponse", True),
+        ("/products/{product_id}", "get", "200", "ProductResponse", False),
+        ("/products/{product_id}", "patch", "200", "ProductResponse", False),
+        ("/products/{product_id}", "delete", "200", "ProductResponse", False),
+        (movement_path, "get", "200", "StockMovementResponse", True),
+        (movement_path, "post", "201", "StockMovementResponse", False),
+    ]
+    for path, method, status, model, is_list in operations:
+        response = spec["paths"][path][method]["responses"][status]
+        schema = response["content"]["application/json"]["schema"]
+        if is_list:
+            assert schema.get("type") == "array"
+            schema = schema["items"]
+        assert schema["$ref"] == f"#/components/schemas/{model}"
+
+    schemas = spec["components"]["schemas"]
+    product = schemas["ProductResponse"]["properties"]
+    assert set(product) == {"id", "name", "price", "stock", "is_active"}
+    assert product["price"]["type"] == "string"
+    movement = schemas["StockMovementResponse"]["properties"]
+    assert set(movement) == {"id", "product_id", "movement_type", "quantity", "created_at"}
+    assert movement["created_at"]["format"] == "date-time"
+
 
 def create_product(client, headers, name="Box", price="12.30", stock=10):
     response = client.post(
